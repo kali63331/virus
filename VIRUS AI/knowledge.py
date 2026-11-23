@@ -1,3 +1,6 @@
+import os
+import sqlite3
+from pypdf import PdfReader
 KNOWLEDGE_BASE = {
     "what is science": (
         "Science is the systematic study of the natural world "
@@ -89,3 +92,127 @@ def search_knowledge(question):
             return answer
 
     return None
+# ==============================
+# OFFLINE HELPER KNOWLEDGE DATABASE
+# ==============================
+
+DB_NAME = "knowledge.db"
+
+
+def create_knowledge_database():
+    conn = sqlite3.connect(DB_NAME)
+
+    cursor = conn.cursor()
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS learned_knowledge (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT,
+            content TEXT,
+            source TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+    conn.commit()
+    conn.close()
+
+
+def save_knowledge(title, content, source):
+    if not content or not content.strip():
+        return False
+
+    title = title.strip()
+    content = content.strip()
+    source = source.strip()
+
+    conn = sqlite3.connect(DB_NAME)
+    cursor = conn.cursor()
+
+    # Check whether this information already exists
+    cursor.execute("""
+        SELECT id FROM learned_knowledge
+        WHERE title = ? AND content = ? AND source = ?
+        LIMIT 1
+    """, (title, content, source))
+
+    existing = cursor.fetchone()
+
+    if existing:
+        conn.close()
+        print("Knowledge already exists. Skipping duplicate.")
+        return False
+
+    cursor.execute("""
+        INSERT INTO learned_knowledge (title, content, source)
+        VALUES (?, ?, ?)
+    """, (title, content, source))
+
+    conn.commit()
+    conn.close()
+
+    print("Knowledge saved successfully:", title)
+    return True
+
+
+def read_document(file_path):
+    if not os.path.exists(file_path):
+        return None
+
+    extension = os.path.splitext(file_path)[1].lower()
+
+    try:
+        if extension == ".txt":
+            with open(file_path, "r", encoding="utf-8") as file:
+                return file.read()
+
+        elif extension == ".pdf":
+            reader = PdfReader(file_path)
+
+            pages = []
+            for page in reader.pages:
+                pages.append(page.extract_text() or "")
+
+            return "\n".join(pages)
+
+        else:
+            return None
+
+    except Exception as error:
+        print("Document reading error:", error)
+        return None
+def learn_from_document(file_path):
+    content = read_document(file_path)
+
+    if not content:
+        return False
+
+    title = os.path.basename(file_path)
+
+    return save_knowledge(
+        title=title,
+        content=content,
+        source=file_path
+    )
+
+
+def search_learned_knowledge(question):
+    conn = sqlite3.connect(DB_NAME)
+    cursor = conn.cursor()
+
+    cursor.execute("""
+        SELECT title, content, source
+        FROM learned_knowledge
+        WHERE title LIKE ? OR content LIKE ?
+        LIMIT 5
+    """, (
+        f"%{question}%",
+        f"%{question}%"
+    ))
+
+    results = cursor.fetchall()
+    conn.close()
+
+    return results
+# Initialize knowledge database
+create_knowledge_database()

@@ -1,4 +1,5 @@
-
+from dotenv import load_dotenv
+from openai import OpenAI
 from unicodedata import category
 
 from fastapi import FastAPI
@@ -9,9 +10,16 @@ import memory
 import history
 import knowledge
 import ollama
-from online_search import search_web
+from online_search import search_web, internet_available
 import os
+load_dotenv()
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 
+openai_client = (
+    OpenAI(api_key=OPENAI_API_KEY)
+    if OPENAI_API_KEY
+    else None
+)
 OFFLINE_MODE = os.getenv("OFFLINE_MODE", "true").lower() == "true"
 app = FastAPI(
     title="Offline Helper",
@@ -117,6 +125,7 @@ def detect_response_language(message):
 class ChatRequest(BaseModel):
     message: str
     personality: str = "friendly"
+    mode: str = "offline"
 
 @app.get("/")
 def home():
@@ -135,12 +144,14 @@ def get_service_worker():
         media_type="application/javascript",
         headers={"Service-Worker-Allowed": "/"}
     )
+@app.get("/status")
+def connection_status():
+    online = internet_available()
 
-@app.get("/health")
-def health():
-    return {"status": "healthy"}
-
-
+    return {
+        "online": online,
+        "status": "ONLINE" if online else "OFFLINE"
+    }
 
 
 @app.post("/chat")
@@ -275,11 +286,24 @@ def chat(request: ChatRequest):
 
         reply = f"Your name is {name}." if name else "I don't know your name yet."
 
-    else:
-        if OFFLINE_MODE:
-            online_context = "Offline mode is enabled. No internet search is available."
-        else:
+    else:  # Automatic internet detection
+        if internet_available():
+            print("Internet available: ONLINE mode")
+
             online_results = search_web(message, 5)
+
+            # Automatically learn from online search results
+            for result in online_results:
+                title = result.get("title", "").strip()
+                content = result.get("snippet", "").strip()
+                source = result.get("url", "").strip()
+
+                if title and content and source and len(content) >= 40:
+                    knowledge.save_knowledge(
+                        title=title,
+                        content=content[:2000],
+                        source=source
+                    )
 
             online_context = "\n".join(
                 f"Title: {result['title']}\n"
@@ -287,7 +311,9 @@ def chat(request: ChatRequest):
                 f"Information: {result['snippet']}"
                 for result in online_results
             )
-
+        else:
+            print("Internet unavailable: OFFLINE mode")
+            online_context = ""
         saved_memories = memory.get_memories_with_categories()
 
         unique_memories = []
@@ -306,6 +332,16 @@ def chat(request: ChatRequest):
         memory_context = "\n".join(
             f"- {information}"
             for information in unique_memories
+        )
+
+        # Retrieve locally learned knowledge
+        learned_results = knowledge.search_learned_knowledge(message)
+
+        learned_context = "\n".join(
+            f"Title: {title}\n"
+            f"Source: {source}\n"
+            f"Information: {content}"
+            for title, content, source in learned_results
         )
 
         personalities = {
@@ -337,8 +373,30 @@ def chat(request: ChatRequest):
         )
 
         response_language = detect_response_language(message)
-        response = ollama.chat(
-            model="qwen3:4b-instruct",
+        if False:  # OpenAI backup disabled; Qwen is the primary AI
+            if openai_client is None:
+                return {
+                    "reply": "Online mode is not configured. Please check the API setup."
+                }
+
+            response = openai_client.responses.create(
+                model="gpt-5.5",
+                instructions=(
+                    "You are Offline Helper, a helpful multilingual assistant. "
+                    + personality_instruction
+                    + f" Reply entirely in {response_language}. "
+                    "Use natural Punjabi Gurmukhi, Hindi Devanagari, or English. "
+                    "Be accurate, clear, friendly, and concise."
+                ),
+                input=message,
+                max_output_tokens=300
+            )
+
+            reply = response.output_text.strip()
+
+        else:
+            response = ollama.chat(
+            model="gemma3:4b",
             messages=[
                 {
                     "role": "system",
@@ -424,8 +482,10 @@ def chat(request: ChatRequest):
                         "If asked about the user's name, check saved memories. "
                         "Never claim you cannot remember information that is present in memory.\n"
                         "Saved memories:\n"
-                        + (memory_context or "No saved memories yet.")
-                        + "\n\nOnline search results:\n"
+                      + (memory_context or "No saved memories yet.")
++ "\n\nLocally learned knowledge:\n"
++ (learned_context or "No matching learned documents.")
++ "\n\nOnline search results:\n"
                         + (online_context or "No online results available.")
                     )
                 },

@@ -100,3 +100,13 @@ def search_web(query, max_results=5):
 
     print("DDGS unavailable. Trying Wikipedia...")
     return search_wikipedia(query, max_results)
+
+def internet_available():
+    try:
+        response = requests.get(
+            "https://www.google.com",
+            timeout=5
+        )
+        return response.status_code == 200
+    except requests.RequestException:
+        return False
